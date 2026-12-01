@@ -875,8 +875,16 @@ static int dgx_ec_hwmon_read(struct device *dev,
 	return ret;
 }
 
+/* A callback, not the static .visible member, which kernels before 6.13 lack. */
+static umode_t dgx_ec_hwmon_is_visible(const void *drvdata,
+				       enum hwmon_sensor_types type,
+				       u32 attr, int channel)
+{
+	return 0444;
+}
+
 static const struct hwmon_ops dgx_ec_hwmon_ops = {
-	.visible = 0444,
+	.is_visible = dgx_ec_hwmon_is_visible,
 	.read = dgx_ec_hwmon_read,
 };
 
