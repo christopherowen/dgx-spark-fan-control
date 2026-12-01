@@ -20,8 +20,10 @@ format` requires inspecting the kernel log and rebuilding for the exact kernel.
 
 The module can load while its device probe rejects an unsupported transport or
 capability response. Read the kernel log; do not remove validation checks.
-This implementation matches the NVIDIA P4242 platform only. Other GB10 boards
-have not been qualified.
+This implementation matches board P4242 only, whatever system vendor and product
+name the firmware reports (`cat /sys/class/dmi/id/board_name`). Other GB10 boards
+have not been qualified. Before 0.1.5 the module also required NVIDIA's vendor and
+product names, and refused to load (`ENODEV`) on another vendor's P4242 unit.
 
 An older experimental driver may already own the relay. Do not load multiple
 fan drivers or run a direct packet client alongside the controller. Restore

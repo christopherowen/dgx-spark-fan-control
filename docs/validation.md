@@ -1,5 +1,26 @@
 # Validation and provenance
 
+## Version 0.1.5 board-only platform match
+
+Version 0.1.5 changes what the module accepts, not what it does once bound: the
+DMI match is the board name `P4242` alone, and the source includes
+`asm/unaligned.h` on kernels before 6.12. An owner of four GIGABYTE AI TOP ATOM
+units reported that 0.1.4 built and installed there and refused to load with
+`ENODEV`: the firmware reports `GIGABYTE` / `AI TOP ATOM` with the same board
+name.
+
+On **2026-12-01** the 0.1.5 source was compiled on **dgx4** (`W=1`, no compiler
+warnings) against the headers of `6.11.0-1016-nvidia`, `6.17.0-1032-nvidia`,
+`7.0.0-1019-nvidia` and `7.0.0-1019-nvidia-64k`, and the repository checks
+passed there. Version 0.1.4 does not compile against 6.11: that kernel has
+neither `linux/unaligned.h` nor the static `visible` member of `hwmon_ops`, so
+0.1.5 uses the `is_visible` callback on every kernel.
+
+Not done: 0.1.5 was not loaded on any unit, was not booted under 6.11, and has
+not run on a unit other than a DGX Spark. Whether another vendor's P4242 unit
+passes the probe's transport, capability and fan-range checks is for a report
+from such a unit to settle.
+
 ## Version 0.1.4 zero-clamp restore
 
 On **2026-10-29** the signed module was built on **dgx4** with DKMS against

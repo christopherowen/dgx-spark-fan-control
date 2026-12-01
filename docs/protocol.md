@@ -25,7 +25,7 @@ own services. It does not map the eSPI controller or access EC memory directly.
 
 | Field | Accepted value |
 | --- | --- |
-| DMI vendor / product / board match | `NVIDIA` / `NVIDIA_DGX_Spark` / `P4242` |
+| DMI board match | `P4242`, under any system vendor and product name |
 | Service UUID | `78b04d80-d21d-4986-8acb-467b60247ac5` |
 | FF-A API | 1.2, 64-bit service |
 | Partition ID / properties | `0x8003` / `0x0109` |
