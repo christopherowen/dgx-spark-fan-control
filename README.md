@@ -69,7 +69,7 @@ This is an independent, experimental project, unaffiliated with NVIDIA.
 Version **0.1.5** loads on board P4242 under any system vendor and product name,
 so on another vendor's unit of that board (a GIGABYTE AI TOP ATOM, for example)
 as well as on a DGX Spark; such units have not been validated by this project.
-It also builds against kernels before 6.12.
+It also builds against the 6.11 kernel.
 Version **0.1.4** keeps a loaded module on NVIDIA's curve when the performance
 service is not running. State 0 is that curve. A latched lower clamp of 0,
 which stops both fans and survives a warm reboot, is cleared on load and on
