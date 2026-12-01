@@ -32,8 +32,6 @@ class KernelContractTests(unittest.TestCase):
 
     def test_platform_and_capabilities_fail_closed(self):
         for requirement in (
-            'DMI_SYS_VENDOR, "NVIDIA"',
-            'DMI_PRODUCT_NAME, "NVIDIA_DGX_Spark"',
             'DMI_BOARD_NAME, "P4242"',
             "FFA_VERSION_1_2",
             "DGX_EC_EXPECTED_FAN0_MIN_RPM",
@@ -43,6 +41,18 @@ class KernelContractTests(unittest.TestCase):
             "clearing zero lower clamp",
         ):
             self.assertIn(requirement, SOURCE)
+
+    def test_the_board_alone_names_the_platform(self):
+        # P4242 ships under more than one vendor; the probe's checks do the fencing.
+        guard = SOURCE.split("static bool dgx_ec_is_supported_platform(void)", 1)[1].split("}", 1)[0]
+        self.assertIn('dmi_match(DMI_BOARD_NAME, "P4242")', guard)
+        self.assertNotIn("DMI_SYS_VENDOR", SOURCE)
+        self.assertNotIn("DMI_PRODUCT_NAME", SOURCE)
+        self.assertIn("dgx_ec_validate_transport(ffa_dev, &dgx_ec_packet_uuid)", SOURCE)
+
+    def test_unaligned_accessors_come_from_the_header_the_kernel_has(self):
+        self.assertIn("#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)", SOURCE)
+        self.assertIn("#include <asm/unaligned.h>", SOURCE)
 
     def test_orderly_lifecycle_restores_automatic_policy(self):
         self.assertIn("dgx_ec_restore_automatic(data, \"suspend\")", SOURCE)

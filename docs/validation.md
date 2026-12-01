@@ -1,5 +1,14 @@
 # Validation and provenance
 
+## Version 0.1.5 board-only platform match
+
+Version 0.1.5 changes what the module accepts, not what it does once bound: the
+DMI match is the board name `P4242` alone, and the source includes
+`asm/unaligned.h` on kernels before 6.12. An owner of four GIGABYTE AI TOP ATOM
+units reported that 0.1.4 built and installed there and refused to load with
+`ENODEV`: the firmware reports `GIGABYTE` / `AI TOP ATOM` with the same board
+name.
+
 ## Version 0.1.4 zero-clamp restore
 
 On **2026-10-29** the signed module was built on **dgx4** with DKMS against
