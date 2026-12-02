@@ -20,6 +20,17 @@ format` requires inspecting the kernel log and rebuilding for the exact kernel.
 
 The module can load while its device probe rejects an unsupported transport or
 capability response. Read the kernel log; do not remove validation checks.
+The driver logs under its own name, `dgx-ec-fan-control`, with hyphens:
+
+```bash
+sudo dmesg | grep -i dgx-ec
+```
+
+The refusal names the check that failed (`refusing fan-floor cooling device at
+the capabilities read`). When the capabilities differ, the line before it gives
+the revision, the unit mode and both fan ranges the EC answered beside the
+pinned ones; an unknown packet state and an implausible RPM reading are logged
+with their values in the same way.
 This implementation matches board P4242 only, whatever system vendor and product
 name the firmware reports (`cat /sys/class/dmi/id/board_name`). Other GB10 boards
 have not been qualified. Before 0.1.5 the module also required NVIDIA's vendor and
