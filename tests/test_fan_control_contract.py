@@ -42,6 +42,22 @@ class KernelContractTests(unittest.TestCase):
         ):
             self.assertIn(requirement, SOURCE)
 
+    def test_a_probe_refusal_names_its_check_and_what_the_ec_answered(self):
+        # One error code covers three checks; the log has to tell them apart.
+        capabilities = SOURCE.split("static int dgx_ec_read_capabilities(", 1)[1].split("\n}\n", 1)[0]
+        refusal = capabilities.split("dev_err(", 1)[1].split("return -EBADMSG;", 1)[0]
+        for value in ("capabilities.revision", "capabilities.unit_mode", "capabilities.fan0_min",
+                      "capabilities.fan0_max", "capabilities.fan1_min", "capabilities.fan1_max",
+                      "DGX_EC_EXPECTED_FAN0_MIN_RPM", "DGX_EC_EXPECTED_FAN1_MAX_RPM"):
+            self.assertIn(value, refusal)
+        probe = SOURCE.split("static int dgx_ec_fan_control_probe(", 1)[1].split("\n}\n", 1)[0]
+        for stage in ("capabilities read", "lower-floor read", "zero-clamp restore",
+                      "lower-floor ownership check", "telemetry read"):
+            self.assertIn(f'stage = "{stage}"', probe)
+        self.assertIn('"refusing fan-floor cooling device at the %s\\n"', probe)
+        self.assertIn("returned unknown state=%#x", SOURCE)
+        self.assertIn("above the plausible %u", SOURCE)
+
     def test_the_board_alone_names_the_platform(self):
         # P4242 ships under more than one vendor; the probe's checks do the fencing.
         guard = SOURCE.split("static bool dgx_ec_is_supported_platform(void)", 1)[1].split("}", 1)[0]

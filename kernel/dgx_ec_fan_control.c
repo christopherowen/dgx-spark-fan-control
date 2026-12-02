@@ -329,6 +329,9 @@ static int dgx_ec_wait_for_completion(struct dgx_ec_fan_control_data *data,
 			goto done;
 		}
 		if (state != DGX_EC_PACKET_PENDING) {
+			dev_warn_ratelimited(&ffa_dev->dev,
+				"packet poll op=%#x returned unknown state=%#x\n",
+				t->operation, state);
 			ret = -EBADMSG;
 			goto done;
 		}
@@ -721,8 +724,22 @@ static int dgx_ec_read_capabilities(struct dgx_ec_fan_control_data *data)
 	    le16_to_cpu(capabilities.fan1_min) !=
 		DGX_EC_EXPECTED_FAN1_MIN_RPM ||
 	    le16_to_cpu(capabilities.fan1_max) !=
-		DGX_EC_EXPECTED_FAN1_MAX_RPM)
+		DGX_EC_EXPECTED_FAN1_MAX_RPM) {
+		/* Name what the EC answered: the refusal alone does not say which field. */
+		dev_err(&data->ffa_dev->dev,
+			"capabilities read revision=%u unit_mode=%u fan0=%u..%u fan1=%u..%u; pinned revision=%u unit_mode=0 fan0=%u..%u fan1=%u..%u\n",
+			capabilities.revision, capabilities.unit_mode,
+			le16_to_cpu(capabilities.fan0_min),
+			le16_to_cpu(capabilities.fan0_max),
+			le16_to_cpu(capabilities.fan1_min),
+			le16_to_cpu(capabilities.fan1_max),
+			DGX_EC_CAPABILITIES_REVISION,
+			DGX_EC_EXPECTED_FAN0_MIN_RPM,
+			DGX_EC_EXPECTED_FAN0_MAX_RPM,
+			DGX_EC_EXPECTED_FAN1_MIN_RPM,
+			DGX_EC_EXPECTED_FAN1_MAX_RPM);
 		return -EBADMSG;
+	}
 
 	dev_info(&data->ffa_dev->dev,
 		 "pinned RPM capabilities fan0=%u..%u fan1=%u..%u\n",
@@ -753,8 +770,12 @@ static int dgx_ec_refresh(struct dgx_ec_fan_control_data *data)
 	fan0_rpm = get_unaligned_le16(telemetry + 4);
 	fan1_rpm = get_unaligned_le16(telemetry + 6);
 	if (fan0_rpm > DGX_EC_MAX_PLAUSIBLE_RPM ||
-	    fan1_rpm > DGX_EC_MAX_PLAUSIBLE_RPM)
+	    fan1_rpm > DGX_EC_MAX_PLAUSIBLE_RPM) {
+		dev_warn_ratelimited(&data->ffa_dev->dev,
+			"telemetry read fan1=%u fan2=%u RPM, above the plausible %u\n",
+			fan0_rpm, fan1_rpm, DGX_EC_MAX_PLAUSIBLE_RPM);
 		return -EBADMSG;
+	}
 
 	data->rpm[0] = fan0_rpm;
 	data->rpm[1] = fan1_rpm;
@@ -1038,6 +1059,7 @@ static int dgx_ec_fan_control_probe(struct ffa_device *ffa_dev)
 {
 	struct dgx_ec_fan_control_data *data;
 	struct device *hwmon_dev;
+	const char *stage = "capabilities read";
 	u16 floor;
 	int ret;
 
@@ -1058,19 +1080,23 @@ static int dgx_ec_fan_control_probe(struct ffa_device *ffa_dev)
 	ret = dgx_ec_read_capabilities(data);
 	if (ret)
 		goto unlock;
+	stage = "lower-floor read";
 	ret = dgx_ec_read_lower_floor(data, &floor);
 	if (ret)
 		goto unlock;
 	if (floor == DGX_EC_LIMIT_STOPPED) {
+		stage = "zero-clamp restore";
 		ret = dgx_ec_restore_automatic_locked(data);
 		if (ret)
 			goto unlock;
 	} else if (floor != DGX_EC_LIMIT_UNSET) {
 		dev_err(&ffa_dev->dev,
 			"refusing to replace existing lower floor %#x\n", floor);
+		stage = "lower-floor ownership check";
 		ret = -EBUSY;
 		goto unlock;
 	}
+	stage = "telemetry read";
 	ret = dgx_ec_refresh(data);
 	if (ret)
 		goto unlock;
@@ -1121,7 +1147,8 @@ static int dgx_ec_fan_control_probe(struct ffa_device *ffa_dev)
 unlock:
 	mutex_unlock(&data->lock);
 	return dev_err_probe(&ffa_dev->dev, ret,
-			     "refusing fan-floor cooling device\n");
+			     "refusing fan-floor cooling device at the %s\n",
+			     stage);
 }
 
 static void dgx_ec_fan_control_remove(struct ffa_device *ffa_dev)
