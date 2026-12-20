@@ -68,6 +68,8 @@ static void capture_log(const char *fmt, ...) {
 static char log_text[256];
 struct mutex { int unused; };
 struct notifier_block { int unused; };
+struct module { int unused; };
+struct device_driver { const char *name; struct module *owner; };
 struct ffa_device;
 struct ffa_send_direct_data2 { unsigned long data[14]; };
 struct msg_ops { int (*sync_send_receive2)(struct ffa_device *, struct ffa_send_direct_data2 *); };
@@ -90,10 +92,13 @@ static void put_unaligned_le16(u16 value, void *ptr) {
 static void put_unaligned_le32(u32 value, void *ptr) {
  u8 *p = ptr; for (int i = 0; i < 4; i++) p[i] = value >> (8 * i);
 }
-static int recovery_enabled, peer_gets, peer_puts, oem_calls;
+static int recovery_enabled, peer_gets, peer_puts, oem_calls, oem_busy_count;
 static struct ffa_device oem_peer;
-static struct ffa_device *dgx_ec_recovery_peer_get(struct dgx_ec_fan_control_data *data) {
- (void)data; peer_gets++; return recovery_enabled ? &oem_peer : ERR_PTR(-ENODEV);
+static struct ffa_device *dgx_ec_recovery_peer_get(struct dgx_ec_fan_control_data *data, const char **detail) {
+ (void)data; peer_gets++;
+ if (!recovery_enabled) { *detail = "absent"; return ERR_PTR(-ENODEV); }
+ *detail = "nvidia-ffa-ec";
+ return &oem_peer;
 }
 static void dgx_ec_recovery_peer_put(struct ffa_device *peer) {
  assert(peer == &oem_peer); peer_puts++;
@@ -114,6 +119,7 @@ static int exchange(struct ffa_device *dev, struct ffa_send_direct_data2 *messag
  if (dev->oem) {
   assert(raw[0] == 12);
   u32 address = get_unaligned_le32(raw + 1), length = get_unaligned_le32(raw + 5);
+  if (oem_busy_count > 0) { oem_busy_count--; oem_calls++; return -EBUSY; }
   if (++oem_calls == oem_fail_at) return -EIO;
   memset(raw, 0, sizeof(*message));
   if (oem_zero) return 0;
@@ -202,7 +208,7 @@ int main(int argc, char **argv) {
    assert(strstr(incident_log, "stage=ownership ret=0 valid=0x1ff"));
    assert(strstr(incident_log, "mailbox=0x8,0x8,0x8"));
    assert(strstr(incident_log, "response_final=07:04:00:94:11 cached_floor=0x1194"));
-   assert(strstr(incident_log, "incident=1 end ret=0"));
+   assert(strstr(incident_log, "incident=1 end peer=nvidia-ffa-ec ret=0"));
    fputs(incident_log, stdout);
   } else if (!strcmp(argv[1], "logging_write")) {
    recovery_enabled = 1; wedge_operation = 5;
@@ -234,6 +240,27 @@ int main(int argc, char **argv) {
    assert(dgx_ec_read_fixed(&oem_peer, 0x06000500, 1, output) == -EPERM);
    assert(dgx_ec_read_fixed(&oem_peer, 0x06000504, 2, output) == -EPERM);
    assert(oem_calls == 0); return 0;
+  }
+  if (!strcmp(argv[1], "recovery_owner_allowlist")) {
+   struct module fake_mod = { 0 };
+   struct device_driver builtin_nv = { .name = "nvidia-ffa-ec", .owner = NULL };
+   struct device_driver loadable_nv = { .name = "nvidia-ffa-ec", .owner = &fake_mod };
+   struct device_driver other_builtin = { .name = "other-ffa", .owner = NULL };
+   assert(dgx_ec_recovery_owner_allowed(NULL) == 1);
+   assert(dgx_ec_recovery_owner_allowed(&builtin_nv) == 1);
+   assert(dgx_ec_recovery_owner_allowed(&loadable_nv) == 0);
+   assert(dgx_ec_recovery_owner_allowed(&other_builtin) == 0);
+   return 0;
+  }
+  if (!strcmp(argv[1], "recovery_oem_busy_retry")) {
+   u8 status = 0;
+   oem_busy_count = 2;
+   assert(dgx_ec_read_fixed(&oem_peer, 0x06000504, 1, &status) == 0);
+   assert(status == 8 && oem_calls == 3);
+   oem_calls = 0; oem_busy_count = 4;
+   assert(dgx_ec_read_fixed(&oem_peer, 0x06000504, 1, &status) == -EBUSY);
+   assert(oem_calls == 4);
+   return 0;
   }
   if (!strcmp(argv[1], "recovery_busy_reply")) { mailbox = 9; expected = -EAGAIN; }
   if (!strcmp(argv[1], "recovery_busy_input")) { mailbox = 10; expected = -EAGAIN; }
@@ -391,7 +418,8 @@ class KernelTransactionTests(unittest.TestCase):
         names = (
             "dgx_ec_trace_begin", "dgx_ec_log_trace", "dgx_ec_log_incident",
             "dgx_ec_packet_poll", "dgx_ec_submit_status", "dgx_ec_wait_for_completion",
-            "dgx_ec_reconcile_floor", "dgx_ec_read_fixed", "dgx_ec_valid_rtc",
+            "dgx_ec_reconcile_floor", "dgx_ec_recovery_owner_allowed",
+            "dgx_ec_read_fixed", "dgx_ec_valid_rtc",
             "dgx_ec_submit_read", "dgx_ec_recover_idle", "dgx_ec_recover_pending",
             "dgx_ec_preflight", "dgx_ec_read_operation", "dgx_ec_write_lower_floor",
             "dgx_ec_read_lower_floor",
