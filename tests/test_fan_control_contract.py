@@ -58,12 +58,14 @@ class KernelContractTests(unittest.TestCase):
         self.assertIn("returned unknown state=%#x", SOURCE)
         self.assertIn("above the plausible %u", SOURCE)
 
-    def test_the_board_alone_names_the_platform(self):
-        # P4242 ships under more than one vendor; the probe's checks do the fencing.
+    def test_platform_matches_p4242_and_asus_gx10(self):
+        # P4242 ships under more than one vendor; ASUS GX10 matches vendor,
+        # product and board explicitly. Probe checks fence the EC contract.
         guard = SOURCE.split("static bool dgx_ec_is_supported_platform(void)", 1)[1].split("}", 1)[0]
         self.assertIn('dmi_match(DMI_BOARD_NAME, "P4242")', guard)
-        self.assertNotIn("DMI_SYS_VENDOR", SOURCE)
-        self.assertNotIn("DMI_PRODUCT_NAME", SOURCE)
+        self.assertIn('dmi_match(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC.")', guard)
+        self.assertIn('dmi_match(DMI_PRODUCT_NAME, "GX10")', guard)
+        self.assertIn('dmi_match(DMI_BOARD_NAME, "GX10")', guard)
         self.assertIn("dgx_ec_validate_transport(ffa_dev, &dgx_ec_packet_uuid)", SOURCE)
 
     def test_unaligned_accessors_come_from_the_header_the_kernel_has(self):
