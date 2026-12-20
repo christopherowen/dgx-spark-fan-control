@@ -69,6 +69,9 @@ This is an independent, experimental project, unaffiliated with NVIDIA.
 Version **0.1.5** loads on board P4242 under any system vendor and product name,
 so on another vendor's unit of that board (a GIGABYTE AI TOP ATOM, for example)
 as well as on a DGX Spark; such units have not been validated by this project.
+It also accepts **ASUS Ascent GX10** (`ASUSTeK COMPUTER INC.` / `GX10` / `GX10`),
+validated on two units running BIOS `GX10DGX.0106.2026.0707.0731`, EC firmware
+`0x02000007`, SoC firmware `0x03000008`, and kernel `7.0.0-1027-nvidia`.
 It also builds against the 6.11 kernel.
 Version **0.1.4** keeps a loaded module on NVIDIA's curve when the performance
 service is not running. State 0 is that curve. A latched lower clamp of 0,

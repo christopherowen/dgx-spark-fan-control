@@ -200,13 +200,19 @@ static void dgx_ec_log_incident(struct dgx_ec_fan_control_data *data)
 
 /*
  * The board carries the EC and its relay. P4242 ships under more than one
- * system vendor and product name (NVIDIA DGX Spark, GIGABYTE AI TOP ATOM), so
- * neither string is matched. Probe still validates the transport, the
- * capabilities and both fan ranges, and binds nothing that answers differently.
+ * system vendor and product name (NVIDIA DGX Spark, GIGABYTE AI TOP ATOM),
+ * while ASUS Ascent GX10 reports ASUSTeK COMPUTER INC. / GX10 for vendor,
+ * product and board. Probe still validates the transport, the capabilities
+ * and both fan ranges, and binds nothing that answers differently.
  */
 static bool dgx_ec_is_supported_platform(void)
 {
-	return dmi_match(DMI_BOARD_NAME, "P4242");
+	bool p4242 = dmi_match(DMI_BOARD_NAME, "P4242");
+	bool asus_gx10 = dmi_match(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC.") &&
+			 dmi_match(DMI_PRODUCT_NAME, "GX10") &&
+			 dmi_match(DMI_BOARD_NAME, "GX10");
+
+	return p4242 || asus_gx10;
 }
 
 static int dgx_ec_validate_transport(struct ffa_device *ffa_dev,
