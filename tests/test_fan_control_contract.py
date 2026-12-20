@@ -78,6 +78,12 @@ class KernelContractTests(unittest.TestCase):
         self.assertIn("DGX_EC_RESTORE_ATTEMPTS", SOURCE)
         self.assertIn("thermal_cooling_device_register", SOURCE)
 
+    def test_recovery_allows_builtin_nvidia_ffa_ec_only(self):
+        self.assertIn('DGX_EC_OEM_RELAY_DRIVER\t\t"nvidia-ffa-ec"', SOURCE)
+        self.assertIn("static int dgx_ec_recovery_owner_allowed(", SOURCE)
+        self.assertIn("!drv->owner && !strcmp(drv->name, DGX_EC_OEM_RELAY_DRIVER)", SOURCE)
+        self.assertIn("DGX_EC_OEM_READ_RETRIES", SOURCE)
+
 
 class UserlandPolicyTests(unittest.TestCase):
     def test_performance_curve_reaches_maximum_at_seventy(self):

@@ -113,9 +113,12 @@ There is no EC-side expiry timer for a manual floor.
 Recovery stays under the existing transaction mutex. The driver locates OEM
 service UUID `884a63a0-3285-4120-83aa-eec008a0a546` on the same FF-A bus,
 retains its device reference, and holds its device lock throughout recovery.
-It requires the same pinned FF-A version/partition/properties and refuses a
-service already bound to another driver. No persistent OEM binding or public
-memory-access interface is added.
+It requires the same pinned FF-A version/partition/properties and refuses any
+foreign driver, accepting only an unbound peer or the built-in `nvidia-ffa-ec`
+ACPI FFH relay (`owner == NULL`) that Ubuntu-nvidia `7.0.0-1022` and later bind
+to that service. OEM reads retry `-EBUSY` and `-EAGAIN` up to three times
+(50 ms apart) to tolerate brief AML relay contention; all other errors fail at
+once. No persistent OEM binding or public memory-access interface is added.
 
 Only OEM command 12 reads of these fixed addresses/lengths are permitted:
 

@@ -93,7 +93,8 @@ Recovery attempts are limited to one per 30 seconds across all sysfs and
 lifecycle callers. The daemon's retry/exit behavior above remains in effect
 when recovery fails; a cooldown is not an automatic promise to retry forever.
 
-Missing or bound OEM service, busy/changing mailbox status, invalid clock or
+Missing OEM service, a service bound to any driver other than the built-in
+`nvidia-ffa-ec` relay, busy/changing mailbox status, invalid clock or
 response bytes, another timeout, and inconsistent floor ownership all refuse
 recovery. Retain the logs when this occurs. Do not repeatedly restart the
 service to work around the cooldown or discard ownership by reloading.

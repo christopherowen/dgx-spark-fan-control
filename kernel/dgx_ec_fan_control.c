@@ -75,6 +75,9 @@
 #define DGX_EC_RECOVERY_COOLDOWN_MS	30000U
 #define DGX_EC_RECOVERY_OBSERVE_MS	100U
 #define DGX_EC_OEM_READ_COMMAND		12U
+#define DGX_EC_OEM_READ_RETRIES		3U
+#define DGX_EC_OEM_READ_RETRY_MS	50U
+#define DGX_EC_OEM_RELAY_DRIVER		"nvidia-ffa-ec"
 #define DGX_EC_MAILBOX_STATUS		0x06000504U
 #define DGX_EC_MAILBOX_RESPONSE		0x06000800U
 #define DGX_EC_RTC			0x06000788U
@@ -357,29 +360,51 @@ static int dgx_ec_match_oem(struct device *dev, const void *unused)
 	return uuid_equal(&to_ffa_dev(dev)->uuid, &dgx_ec_oem_uuid);
 }
 
+/* Ubuntu-nvidia 7.0.0-1022 and later bind the OEM service to the built-in
+ * ACPI FFH relay, which forwards AML packets without taking the device lock
+ * or issuing requests of its own. Built-in drivers have owner == NULL, so a
+ * loadable module reusing the name is still refused.
+ */
+static int dgx_ec_recovery_owner_allowed(const struct device_driver *drv)
+{
+	return !drv || (!drv->owner && !strcmp(drv->name, DGX_EC_OEM_RELAY_DRIVER));
+}
+
 /* The device reference survives unplug; its lock excludes binding/removal for
  * the entire recovery. Never borrow an OEM service owned by another driver.
  * Callers already hold the packet owner's transaction mutex.
  */
-static struct ffa_device *dgx_ec_recovery_peer_get(struct dgx_ec_fan_control_data *data)
+static struct ffa_device *dgx_ec_recovery_peer_get(struct dgx_ec_fan_control_data *data,
+						   const char **detail)
 {
 	struct device *dev;
 	int ret;
 
+	*detail = "absent";
 	dev = bus_find_device(data->ffa_dev->dev.bus, NULL, NULL, dgx_ec_match_oem);
 	if (!dev)
 		return ERR_PTR(-ENODEV);
+	*detail = "locked";
 	if (!device_trylock(dev)) {
 		put_device(dev);
 		return ERR_PTR(-EBUSY);
 	}
-	ret = !device_is_registered(dev) || dev->driver ? -EBUSY :
-		dgx_ec_validate_transport(to_ffa_dev(dev), &dgx_ec_oem_uuid);
+	if (!device_is_registered(dev)) {
+		*detail = "unregistered";
+		ret = -EBUSY;
+	} else if (!dgx_ec_recovery_owner_allowed(dev->driver)) {
+		*detail = "foreign-driver";
+		ret = -EBUSY;
+	} else {
+		*detail = "transport";
+		ret = dgx_ec_validate_transport(to_ffa_dev(dev), &dgx_ec_oem_uuid);
+	}
 	if (ret) {
 		device_unlock(dev);
 		put_device(dev);
 		return ERR_PTR(ret);
 	}
+	*detail = dev->driver ? dev->driver->name : "none";
 	return to_ffa_dev(dev);
 }
 
@@ -392,8 +417,9 @@ static void dgx_ec_recovery_peer_put(struct ffa_device *oem)
 static int dgx_ec_read_fixed(struct ffa_device *oem, u32 address,
 			     u8 length, u8 *output)
 {
-	struct ffa_send_direct_data2 message = { 0 };
+	struct ffa_send_direct_data2 message;
 	u8 *raw = (u8 *)message.data;
+	unsigned int attempt;
 	int ret;
 
 	/* No acknowledgement reads, writes, arbitrary addresses, or public ABI. */
@@ -401,10 +427,20 @@ static int dgx_ec_read_fixed(struct ffa_device *oem, u32 address,
 	      (address == DGX_EC_MAILBOX_RESPONSE && length == 5) ||
 	      (address == DGX_EC_RTC && length == 6)))
 		return -EPERM;
-	raw[0] = DGX_EC_OEM_READ_COMMAND;
-	put_unaligned_le32(address, raw + 1);
-	put_unaligned_le32(length, raw + 5);
-	ret = oem->ops->msg_ops->sync_send_receive2(oem, &message);
+	/* A shared built-in relay (nvidia-ffa-ec) may briefly hold the partition.
+	 * Retry only busy/retry results, boundedly; other errors fail at once.
+	 */
+	for (attempt = 0; ; attempt++) {
+		memset(&message, 0, sizeof(message));
+		raw[0] = DGX_EC_OEM_READ_COMMAND;
+		put_unaligned_le32(address, raw + 1);
+		put_unaligned_le32(length, raw + 5);
+		ret = oem->ops->msg_ops->sync_send_receive2(oem, &message);
+		if ((ret != -EBUSY && ret != -EAGAIN) ||
+		    attempt == DGX_EC_OEM_READ_RETRIES)
+			break;
+		msleep(DGX_EC_OEM_READ_RETRY_MS);
+	}
 	if (!ret)
 		memcpy(output, raw, length);
 	return ret;
@@ -549,6 +585,7 @@ out:
 static int dgx_ec_recover_pending(struct dgx_ec_fan_control_data *data, u16 *floor)
 {
 	struct ffa_device *oem;
+	const char *peer;
 	u64 started;
 	int ret;
 
@@ -562,11 +599,11 @@ static int dgx_ec_recover_pending(struct dgx_ec_fan_control_data *data, u16 *flo
 	data->incident++;
 	dgx_ec_log_incident(data);
 	data->telemetry_valid = false;
-	oem = dgx_ec_recovery_peer_get(data);
+	oem = dgx_ec_recovery_peer_get(data, &peer);
 	if (IS_ERR(oem)) {
 		dev_warn(&data->ffa_dev->dev,
-			"incident=%llu end stage=oem-service ret=%ld elapsed_us=%llu\n",
-			data->incident, PTR_ERR(oem), (ktime_get_ns() - started) / 1000);
+			"incident=%llu end stage=oem-service peer=%s ret=%ld elapsed_us=%llu\n",
+			data->incident, peer, PTR_ERR(oem), (ktime_get_ns() - started) / 1000);
 		return -ETIMEDOUT;
 	}
 	/* A failed physical cross-check must not be bypassed by a later caller
@@ -576,8 +613,8 @@ static int dgx_ec_recover_pending(struct dgx_ec_fan_control_data *data, u16 *flo
 	ret = dgx_ec_recover_idle(data, oem, floor);
 	dgx_ec_recovery_peer_put(oem);
 	dev_warn(&data->ffa_dev->dev,
-		"incident=%llu end ret=%d elapsed_us=%llu\n",
-		data->incident, ret, (ktime_get_ns() - started) / 1000);
+		"incident=%llu end peer=%s ret=%d elapsed_us=%llu\n",
+		data->incident, peer, ret, (ktime_get_ns() - started) / 1000);
 	if (ret)
 		dev_warn_ratelimited(&data->ffa_dev->dev,
 			"pending recovery refused/failed: %d; cooldown %u ms\n",
