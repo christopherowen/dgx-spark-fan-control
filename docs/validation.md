@@ -13,9 +13,9 @@ On **2026-12-27** the new service ran on dgx1 with the 0.1.6 module, kernel
 loops read the cooling state to provoke hangs.
 
 - **Limit of 100 seconds, released.** In four minutes and 62,000 reads at the pace
-  of the 0.1.6 test, the driver recovered all **6** hangs that it could act on.
-  Two more hangs came 7 and 15 seconds after a recovery. The service failed four
-  and three times in a row, recovered both times and was never restarted.
+  of the 0.1.6 test, the driver recovered all **6** hangs. Two of them came 7 and
+  15 seconds after a recovery and had to wait for the pause to end. The service
+  failed four and three times in a row, recovered both times and was never restarted.
 - **Limit of 40 seconds, tried first and rejected.** Here the loops read without a
   pause between reads, far faster, and a hang followed most recoveries within
   seconds. The service came through three such pauses and gave up in the fourth
