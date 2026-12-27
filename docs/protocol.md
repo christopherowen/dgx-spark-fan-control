@@ -114,8 +114,23 @@ Recovery stays under the existing transaction mutex. The driver locates OEM
 service UUID `884a63a0-3285-4120-83aa-eec008a0a546` on the same FF-A bus,
 retains its device reference, and holds its device lock throughout recovery.
 It requires the same pinned FF-A version/partition/properties and refuses a
-service already bound to another driver. No persistent OEM binding or public
-memory-access interface is added.
+service already bound to another driver, with one exception (0.1.6). No
+persistent OEM binding or public memory-access interface is added.
+
+The exception is `nvidia-ffa-ec`, the ACPI relay built into NVIDIA kernels.
+From `7.0.0-1022` it binds every EC service it knows, including this one, and
+its sysfs unbind is suppressed. It sends only what ACPI code addresses to a
+service by UUID, and it does not take the device lock. The DSDT of a DGX Spark
+on BIOS `5.36_0ACUM018` names the time and alarm service but neither the OEM nor
+the packet service, so nothing there uses the relay to reach them. The driver
+recognizes it by name and by the absence of an owner module, which only a
+built-in driver has. Each read is one self-contained request and response, and
+the checks below still apply.
+
+The partition answers `EBUSY` while another service's call is in flight. From
+0.1.6 a packet poll or an OEM read is then repeated up to ten times, 0.5 to 1 ms
+apart, about as long as the relay retries its own calls. No other error is
+retried, and a submission is never repeated.
 
 Only OEM command 12 reads of these fixed addresses/lengths are permitted:
 

@@ -54,6 +54,7 @@
 #define DGX_EC_FAN_TELEMETRY_LENGTH	64U
 #define DGX_EC_PACKET_POLL_ATTEMPTS	100U
 #define DGX_EC_PACKET_POLL_DELAY_MS	10U
+#define DGX_EC_BUSY_RETRIES		10U
 #define DGX_EC_CACHE_INTERVAL_MS		1000U
 #define DGX_EC_PACKET_COMPLETE		0x00
 #define DGX_EC_PACKET_EC_ERROR		0x01
@@ -75,11 +76,12 @@
 #define DGX_EC_RECOVERY_COOLDOWN_MS	30000U
 #define DGX_EC_RECOVERY_OBSERVE_MS	100U
 #define DGX_EC_OEM_READ_COMMAND		12U
+#define DGX_EC_OEM_RELAY_DRIVER		"nvidia-ffa-ec"
 #define DGX_EC_MAILBOX_STATUS		0x06000504U
 #define DGX_EC_MAILBOX_RESPONSE		0x06000800U
 #define DGX_EC_RTC			0x06000788U
 #define DGX_EC_TRACE_LENGTH		16U
-#define DGX_EC_DRIVER_VERSION		"0.1.5"
+#define DGX_EC_DRIVER_VERSION		"0.1.6"
 
 static const uuid_t dgx_ec_packet_uuid =
 	UUID_INIT(0x78b04d80, 0xd21d, 0x4986,
@@ -237,6 +239,22 @@ static int dgx_ec_validate_transport(struct ffa_device *ffa_dev,
 	return 0;
 }
 
+/* For polls and OEM reads, never for a submission. The partition serves one
+ * call at a time: while another service's call is in flight it answers busy and
+ * leaves the request untouched, so the same read can be sent again.
+ */
+static int dgx_ec_send_read(struct ffa_device *ffa_dev,
+			    struct ffa_send_direct_data2 *message)
+{
+	unsigned int retries = DGX_EC_BUSY_RETRIES;
+	int ret;
+
+	while ((ret = ffa_dev->ops->msg_ops->sync_send_receive2(ffa_dev, message)) == -EBUSY &&
+	       retries--)
+		usleep_range(500, 1000);
+	return ret;
+}
+
 static int dgx_ec_packet_poll(struct ffa_device *ffa_dev, u8 *state,
 			      void *output, size_t output_length)
 {
@@ -245,7 +263,7 @@ static int dgx_ec_packet_poll(struct ffa_device *ffa_dev, u8 *state,
 	int ret;
 
 	raw[0] = DGX_EC_PACKET_POLL_COMMAND;
-	ret = ffa_dev->ops->msg_ops->sync_send_receive2(ffa_dev, &message);
+	ret = dgx_ec_send_read(ffa_dev, &message);
 	if (ret)
 		return ret;
 
@@ -357,8 +375,19 @@ static int dgx_ec_match_oem(struct device *dev, const void *unused)
 	return uuid_equal(&to_ffa_dev(dev)->uuid, &dgx_ec_oem_uuid);
 }
 
+/* From 7.0.0-1022-nvidia the kernel's built-in ACPI relay binds every EC
+ * service it knows, this one included, and cannot be unbound. It only forwards
+ * packets that ACPI code addresses to a service, so it is an owner in name and
+ * recovery may still make its fixed reads beside it. A built-in driver has no
+ * owner module; a loadable one borrowing the name does and stays refused.
+ */
+static int dgx_ec_oem_shareable(const struct device_driver *drv)
+{
+	return !drv || (!drv->owner && !strcmp(drv->name, DGX_EC_OEM_RELAY_DRIVER));
+}
+
 /* The device reference survives unplug; its lock excludes binding/removal for
- * the entire recovery. Never borrow an OEM service owned by another driver.
+ * the entire recovery. Never borrow an OEM service that another driver uses.
  * Callers already hold the packet owner's transaction mutex.
  */
 static struct ffa_device *dgx_ec_recovery_peer_get(struct dgx_ec_fan_control_data *data)
@@ -373,8 +402,16 @@ static struct ffa_device *dgx_ec_recovery_peer_get(struct dgx_ec_fan_control_dat
 		put_device(dev);
 		return ERR_PTR(-EBUSY);
 	}
-	ret = !device_is_registered(dev) || dev->driver ? -EBUSY :
-		dgx_ec_validate_transport(to_ffa_dev(dev), &dgx_ec_oem_uuid);
+	if (!device_is_registered(dev)) {
+		ret = -EBUSY;
+	} else if (!dgx_ec_oem_shareable(dev->driver)) {
+		dev_warn(&data->ffa_dev->dev,
+			"incident=%llu OEM service is owned by driver %s\n",
+			data->incident, dev->driver->name);
+		ret = -EBUSY;
+	} else {
+		ret = dgx_ec_validate_transport(to_ffa_dev(dev), &dgx_ec_oem_uuid);
+	}
 	if (ret) {
 		device_unlock(dev);
 		put_device(dev);
@@ -404,7 +441,7 @@ static int dgx_ec_read_fixed(struct ffa_device *oem, u32 address,
 	raw[0] = DGX_EC_OEM_READ_COMMAND;
 	put_unaligned_le32(address, raw + 1);
 	put_unaligned_le32(length, raw + 5);
-	ret = oem->ops->msg_ops->sync_send_receive2(oem, &message);
+	ret = dgx_ec_send_read(oem, &message);
 	if (!ret)
 		memcpy(output, raw, length);
 	return ret;

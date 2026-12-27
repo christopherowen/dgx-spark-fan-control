@@ -93,10 +93,17 @@ Recovery attempts are limited to one per 30 seconds across all sysfs and
 lifecycle callers. The daemon's retry/exit behavior above remains in effect
 when recovery fails; a cooldown is not an automatic promise to retry forever.
 
-Missing or bound OEM service, busy/changing mailbox status, invalid clock or
-response bytes, another timeout, and inconsistent floor ownership all refuse
+A missing OEM service, one owned by a driver other than NVIDIA's built-in
+`nvidia-ffa-ec` (the log names the owner), busy/changing mailbox status, invalid
+clock or response bytes, another timeout, and inconsistent floor ownership all refuse
 recovery. Retain the logs when this occurs. Do not repeatedly restart the
 service to work around the cooldown or discard ownership by reloading.
+
+Before 0.1.6, recovery also refused `nvidia-ffa-ec`. On kernels from
+`7.0.0-1022` that is every recovery: the log shows `end stage=oem-service
+ret=-16`, the last floor stays in place and the service exits 69. A reboot
+clears it; [updating](maintenance.md#from-015-or-earlier-on-kernel-700-1022-or-later)
+prevents it.
 
 Systemd does not restart exit 69. Unexpected process crashes have a 30-second
 restart delay and a three-start limit per five minutes. SIGTERM lets the daemon
