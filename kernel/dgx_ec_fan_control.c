@@ -54,6 +54,7 @@
 #define DGX_EC_FAN_TELEMETRY_LENGTH	64U
 #define DGX_EC_PACKET_POLL_ATTEMPTS	100U
 #define DGX_EC_PACKET_POLL_DELAY_MS	10U
+#define DGX_EC_BUSY_RETRIES		10U
 #define DGX_EC_CACHE_INTERVAL_MS		1000U
 #define DGX_EC_PACKET_COMPLETE		0x00
 #define DGX_EC_PACKET_EC_ERROR		0x01
@@ -75,7 +76,6 @@
 #define DGX_EC_RECOVERY_COOLDOWN_MS	30000U
 #define DGX_EC_RECOVERY_OBSERVE_MS	100U
 #define DGX_EC_OEM_READ_COMMAND		12U
-#define DGX_EC_OEM_BUSY_RETRIES		10U
 #define DGX_EC_OEM_RELAY_DRIVER		"nvidia-ffa-ec"
 #define DGX_EC_MAILBOX_STATUS		0x06000504U
 #define DGX_EC_MAILBOX_RESPONSE		0x06000800U
@@ -239,6 +239,22 @@ static int dgx_ec_validate_transport(struct ffa_device *ffa_dev,
 	return 0;
 }
 
+/* For polls and OEM reads, never for a submission. The partition serves one
+ * call at a time: while another service's call is in flight it answers busy and
+ * leaves the request untouched, so the same read can be sent again.
+ */
+static int dgx_ec_send_read(struct ffa_device *ffa_dev,
+			    struct ffa_send_direct_data2 *message)
+{
+	unsigned int retries = DGX_EC_BUSY_RETRIES;
+	int ret;
+
+	while ((ret = ffa_dev->ops->msg_ops->sync_send_receive2(ffa_dev, message)) == -EBUSY &&
+	       retries--)
+		usleep_range(500, 1000);
+	return ret;
+}
+
 static int dgx_ec_packet_poll(struct ffa_device *ffa_dev, u8 *state,
 			      void *output, size_t output_length)
 {
@@ -247,7 +263,7 @@ static int dgx_ec_packet_poll(struct ffa_device *ffa_dev, u8 *state,
 	int ret;
 
 	raw[0] = DGX_EC_PACKET_POLL_COMMAND;
-	ret = ffa_dev->ops->msg_ops->sync_send_receive2(ffa_dev, &message);
+	ret = dgx_ec_send_read(ffa_dev, &message);
 	if (ret)
 		return ret;
 
@@ -415,7 +431,6 @@ static int dgx_ec_read_fixed(struct ffa_device *oem, u32 address,
 {
 	struct ffa_send_direct_data2 message = { 0 };
 	u8 *raw = (u8 *)message.data;
-	unsigned int retries = DGX_EC_OEM_BUSY_RETRIES;
 	int ret;
 
 	/* No acknowledgement reads, writes, arbitrary addresses, or public ABI. */
@@ -426,12 +441,7 @@ static int dgx_ec_read_fixed(struct ffa_device *oem, u32 address,
 	raw[0] = DGX_EC_OEM_READ_COMMAND;
 	put_unaligned_le32(address, raw + 1);
 	put_unaligned_le32(length, raw + 5);
-	/* The partition answers busy while another service's call is in flight,
-	 * and then leaves the request untouched. Nothing else is retried.
-	 */
-	while ((ret = oem->ops->msg_ops->sync_send_receive2(oem, &message)) == -EBUSY &&
-	       retries--)
-		usleep_range(500, 1000);
+	ret = dgx_ec_send_read(oem, &message);
 	if (!ret)
 		memcpy(output, raw, length);
 	return ret;

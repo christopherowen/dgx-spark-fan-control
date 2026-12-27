@@ -127,9 +127,10 @@ recognizes it by name and by the absence of an owner module, which only a
 built-in driver has. Each read is one self-contained request and response, and
 the checks below still apply.
 
-The partition answers `EBUSY` while another service's call is in flight. An OEM
-read is then repeated up to ten times, 0.5 to 1 ms apart, about as long as the
-relay retries its own calls. No other error is retried.
+The partition answers `EBUSY` while another service's call is in flight. From
+0.1.6 a packet poll or an OEM read is then repeated up to ten times, 0.5 to 1 ms
+apart, about as long as the relay retries its own calls. No other error is
+retried, and a submission is never repeated.
 
 Only OEM command 12 reads of these fixed addresses/lengths are permitted:
 

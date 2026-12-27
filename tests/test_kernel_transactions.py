@@ -92,6 +92,7 @@ static void put_unaligned_le32(u32 value, void *ptr) {
  u8 *p = ptr; for (int i = 0; i < 4; i++) p[i] = value >> (8 * i);
 }
 static int recovery_enabled, peer_gets, peer_puts, oem_calls, oem_busy, oem_busy_replies;
+static int packet_busy, packet_busy_replies, submit_busy_once;
 static struct ffa_device oem_peer;
 static struct ffa_device *dgx_ec_recovery_peer_get(struct dgx_ec_fan_control_data *data) {
  (void)data; peer_gets++; return recovery_enabled ? &oem_peer : ERR_PTR(-ENODEV);
@@ -137,6 +138,7 @@ static int exchange(struct ffa_device *dev, struct ffa_send_direct_data2 *messag
  }
  if (transport_error_once) { int ret = transport_error_once; transport_error_once = 0; return ret; }
  if (raw[0] == 2) {
+  if (packet_busy) { packet_busy--; packet_busy_replies++; return -EBUSY; }
   memset(raw, 0, sizeof(*message));
   if (poll_state_override >= 0) { raw[0] = poll_state_override; return 0; }
   if (stuck || pending_polls > 0) { if (pending_polls > 0) pending_polls--; raw[0] = 2; return 0; }
@@ -147,6 +149,7 @@ static int exchange(struct ffa_device *dev, struct ffa_send_direct_data2 *messag
  }
  assert(raw[0] == 1);
  submit_count++;
+ if (submit_busy_once) { submit_busy_once = 0; return -EBUSY; }
  if (sender_busy && stuck) { memset(raw, 0, sizeof(*message)); raw[0] = 0x0a; return 0; }
  last_operation = raw[1];
  if (raw[1] == 4) {
@@ -250,7 +253,7 @@ int main(int argc, char **argv) {
   if (!strcmp(argv[1], "recovery_retry_stuck")) { retry_stuck = 1; expected = -ETIMEDOUT; }
   if (!strcmp(argv[1], "recovery_foreign_floor")) { physical_floor = 7777; expected = -ESTALE; }
   if (!strcmp(argv[1], "recovery_late_completion")) complete_on_oem = 1;
-  if (!strcmp(argv[1], "recovery_partition_busy")) oem_busy = DGX_EC_OEM_BUSY_RETRIES;
+  if (!strcmp(argv[1], "recovery_partition_busy")) oem_busy = packet_busy = DGX_EC_BUSY_RETRIES;
   if (!strcmp(argv[1], "recovery_partition_stays_busy")) { oem_busy = 1000; expected = -EBUSY; }
   if (!strcmp(argv[1], "recovery_uncertain_floor")) {
    physical_floor = 6300; data.floor_uncertain = true; data.attempted_floor = 6300;
@@ -287,7 +290,7 @@ int main(int argc, char **argv) {
   assert(dgx_ec_get_cur_state(&cdev, &state) == expected);
   assert(write_count == 0 && !data.telemetry_valid && peer_gets == 1 && peer_puts == 1);
   if (oem_busy_replies)
-   assert(oem_busy_replies == (int)DGX_EC_OEM_BUSY_RETRIES + (expected ? 1 : 0));
+   assert(oem_busy_replies == (int)DGX_EC_BUSY_RETRIES + (expected ? 1 : 0));
   if (expected) {
    assert(state == 999 && data.current_state == 3 && data.recovery_count == 0);
    assert(submit_count <= 1);
@@ -362,6 +365,18 @@ int main(int argc, char **argv) {
   pending_polls = 3;
   assert(dgx_ec_get_cur_state(&cdev, &state) == 0 && state == 3);
   assert(submit_count == 1);
+ } else if (!strcmp(argv[1], "busy_poll")) {
+  packet_busy = DGX_EC_BUSY_RETRIES;
+  assert(dgx_ec_set_cur_state(&cdev, 5) == 0 && physical_floor == 6300);
+  assert(packet_busy_replies == (int)DGX_EC_BUSY_RETRIES && write_count == 1);
+  int submitted = submit_count;
+  packet_busy = 1000; packet_busy_replies = 0;
+  assert(dgx_ec_get_cur_state(&cdev, &state) == -EBUSY);
+  assert(packet_busy_replies == (int)DGX_EC_BUSY_RETRIES + 1 && submit_count == submitted);
+ } else if (!strcmp(argv[1], "busy_submit_is_not_repeated")) {
+  submit_busy_once = 1;
+  assert(dgx_ec_write_lower_floor(&data, 6300) == -EBUSY);
+  assert(submit_count == 1 && write_count == 0 && physical_floor == 4500);
  } else if (!strcmp(argv[1], "preflight_stuck")) {
   stuck = 1;
   assert(dgx_ec_write_lower_floor(&data, 6300) == -ETIMEDOUT);
@@ -396,7 +411,7 @@ class KernelTransactionTests(unittest.TestCase):
         trace = re.search(r"struct dgx_ec_trace \{.*?\n\};", SOURCE, re.S)[0]
         names = (
             "dgx_ec_trace_begin", "dgx_ec_log_trace", "dgx_ec_log_incident",
-            "dgx_ec_packet_poll", "dgx_ec_submit_status", "dgx_ec_wait_for_completion",
+            "dgx_ec_send_read", "dgx_ec_packet_poll", "dgx_ec_submit_status", "dgx_ec_wait_for_completion",
             "dgx_ec_reconcile_floor", "dgx_ec_read_fixed", "dgx_ec_valid_rtc",
             "dgx_ec_submit_read", "dgx_ec_recover_idle", "dgx_ec_recover_pending",
             "dgx_ec_preflight", "dgx_ec_read_operation", "dgx_ec_write_lower_floor",
@@ -418,6 +433,7 @@ class KernelTransactionTests(unittest.TestCase):
             "zero_clamp",
             "foreign_during_write", "automatic_recovery", "late_completion",
             "preflight_stuck", "bounded_restore", "unexpected_responses",
+            "busy_poll", "busy_submit_is_not_repeated",
         ) + tuple(sorted(set(re.findall(r'!strcmp\(argv\[1\], "(recovery_[a-z_]+)"\)', MAIN)))) + (
             "recovery_idle", *(f"recovery_oem_fail_{i}" for i in range(1, 7)),
         ):
