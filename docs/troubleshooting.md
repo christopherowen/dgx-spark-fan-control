@@ -31,10 +31,11 @@ the capabilities read`). When the capabilities differ, the line before it gives
 the revision, the unit mode and both fan ranges the EC answered beside the
 pinned ones; an unknown packet state and an implausible RPM reading are logged
 with their values in the same way.
-This implementation matches board P4242 only, whatever system vendor and product
-name the firmware reports (`cat /sys/class/dmi/id/board_name`). Other GB10 boards
-have not been qualified. Before 0.1.5 the module also required NVIDIA's vendor and
-product names, and refused to load (`ENODEV`) on another vendor's P4242 unit.
+This implementation matches board `P4242` under any system vendor and product
+name (`cat /sys/class/dmi/id/board_name`) and ASUS Ascent GX10
+(`ASUSTeK COMPUTER INC.` / `GX10` / `GX10`). Other GB10 boards have not been
+qualified. Before 0.1.5 the module also required NVIDIA's vendor and product
+names, and refused to load (`ENODEV`) on another vendor's P4242 unit.
 
 An older experimental driver may already own the relay. Do not load multiple
 fan drivers or run a direct packet client alongside the controller. Restore
