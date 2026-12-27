@@ -1,5 +1,54 @@
 # Validation and provenance
 
+## Version 0.1.6 recovery beside NVIDIA's built-in relay
+
+From `7.0.0-1022-nvidia` the kernel's built-in `nvidia-ffa-ec` driver binds the
+OEM service that recovery reads through. Version 0.1.5 refuses a bound service.
+The kernel logs of four DGX Sparks from 2026-10-20 to 2026-12-27 show the
+difference. Under `7.0.0-1019-nvidia-64k` all **315** recoveries ended in
+`ret=0`. Under `7.0.0-1027-nvidia-64k` all **233** attempts ended in
+`stage=oem-service ret=-16`, and the service exited 69 on every host within
+about a day. Issue 7 reports the same on three units under `7.0.0-1025-nvidia-64k`.
+
+On **2026-12-27** the module was tested on **dgx1**, a DGX Spark, board P4242,
+kernel `7.0.0-1027-nvidia-64k`, BIOS `5.36_0ACUM018`, EC firmware **3.5.8**, SoC
+firmware **2.155.11**, Secure Boot on. No model was being served.
+
+- **An already stuck relay.** dgx1 had been stuck for 48 minutes under 0.1.5,
+  with a floor of 6300 RPM left in the controller. A one-off build, identical
+  except that it started out owning that floor, recovered it at load without a
+  reboot: `incident=1 end ret=0 elapsed_us=103543`, floor `0x189c`, then the
+  floor was removed and state 0 verified. The released source refuses such a
+  floor, as intended.
+- **New hangs.** Version 0.1.6 was then installed with DKMS. One or two
+  loops read the cooling state about every 6 ms each, to meet the firmware defect
+  sooner than the service's one read every two seconds does. The first build of
+  this version met **7** hangs in about 82,000 reads and recovered all 7: three
+  with the performance service running at state 0, which stayed up without a
+  restart, and four with a floor of 4500 RPM in force. The final build met **4**
+  in its first 37,700 reads, with the same floor, and recovered all 4. Each
+  recovery took 0.10 to 0.11 seconds after the 1.1 seconds of polling that detect
+  the hang.
+- **Hangs inside the cooldown.** Some hangs came within 30 seconds of the last
+  recovery. Reads then timed out until the cooldown ended, and the next recovery
+  succeeded. The service gives up after three failed attempts, in about ten
+  seconds, so it would have exited there. At its own read rate two hangs that close
+  together are rare: the logs above average 17,000 reads per hang.
+- **Busy partition.** While two loops ran, 11 reads of the first build failed with
+  `EBUSY`. The final build repeats a busy poll and had none.
+- **Host checks.** The transaction tests now include a busy partition, for polls,
+  recovery and submissions. A new test compiles the driver's own peer selection:
+  a free service and the built-in relay are accepted, while a loadable module of
+  the same name and every other owner are refused.
+- **Builds.** `W=1` against the headers of `6.17.0-1014-nvidia`,
+  `6.17.0-1022-nvidia`, `7.0.0-1027-nvidia` and `7.0.0-1027-nvidia-64k` gives no
+  warnings from the driver.
+
+Not done: no hang has yet been observed under a long serving load, and 0.1.6 has
+been loaded on dgx1 only. The upgrade path through a warm reboot rests on the boots
+of dgx3 and dgx4 on this kernel, where 0.1.5 loaded normally again after the relay
+had stuck.
+
 ## Version 0.1.5 board-only platform match
 
 Version 0.1.5 changes what the module accepts, not what it does once bound: the
