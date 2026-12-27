@@ -66,7 +66,11 @@ enrolled local signing certificate when Secure Boot is enabled. DKMS is optional
 systemd provides boot loading and the optional performance service.
 
 This is an independent, experimental project, unaffiliated with NVIDIA.
-Version **0.1.6** is needed on NVIDIA kernels **`7.0.0-1022`** and later. Their
+Version **0.1.7** keeps the performance service running when the firmware hangs
+again within the driver's 30-second pause between recoveries. Earlier versions gave
+up after about ten seconds, and the service then stayed off until it was started by
+hand.
+Version **0.1.6** or later is needed on NVIDIA kernels **`7.0.0-1022`** and later. Their
 built-in `nvidia-ffa-ec` driver holds the firmware service that recovery reads
 through, so earlier versions refuse every recovery there and lose fan control
 within hours, until a reboot. See [updating](docs/maintenance.md#from-015-or-earlier-on-kernel-700-1022-or-later).
