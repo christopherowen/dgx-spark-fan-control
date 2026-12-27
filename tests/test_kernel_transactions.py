@@ -18,7 +18,7 @@ SOURCE = (ROOT / "kernel/dgx_ec_fan_control.c").read_text()
 
 
 def c_function(name):
-    start = re.search(rf"static (?:int|void) {name}\([^;{{]*\)\s*\{{", SOURCE).start()
+    start = re.search(rf"static (?:int |void |struct ffa_device \*){name}\([^;{{]*\)\s*\{{", SOURCE).start()
     end = SOURCE.index("{", start) + 1
     depth = 1
     while depth:
@@ -78,6 +78,7 @@ static int mutex_lock_interruptible(struct mutex *m) { (void)m; return 0; }
 static void mutex_lock(struct mutex *m) { (void)m; }
 static void mutex_unlock(struct mutex *m) { (void)m; }
 static void msleep(unsigned int ms) { jiffies += ms; }
+static void usleep_range(unsigned long low, unsigned long high) { assert(low && low <= high); clock_ns += low * 1000; }
 static u16 get_unaligned_le16(const void *ptr) {
  const u8 *p = ptr; return p[0] | ((u16)p[1] << 8);
 }
@@ -90,7 +91,7 @@ static void put_unaligned_le16(u16 value, void *ptr) {
 static void put_unaligned_le32(u32 value, void *ptr) {
  u8 *p = ptr; for (int i = 0; i < 4; i++) p[i] = value >> (8 * i);
 }
-static int recovery_enabled, peer_gets, peer_puts, oem_calls;
+static int recovery_enabled, peer_gets, peer_puts, oem_calls, oem_busy, oem_busy_replies;
 static struct ffa_device oem_peer;
 static struct ffa_device *dgx_ec_recovery_peer_get(struct dgx_ec_fan_control_data *data) {
  (void)data; peer_gets++; return recovery_enabled ? &oem_peer : ERR_PTR(-ENODEV);
@@ -114,6 +115,7 @@ static int exchange(struct ffa_device *dev, struct ffa_send_direct_data2 *messag
  if (dev->oem) {
   assert(raw[0] == 12);
   u32 address = get_unaligned_le32(raw + 1), length = get_unaligned_le32(raw + 5);
+  if (oem_busy) { oem_busy--; oem_busy_replies++; return -EBUSY; }
   if (++oem_calls == oem_fail_at) return -EIO;
   memset(raw, 0, sizeof(*message));
   if (oem_zero) return 0;
@@ -248,6 +250,8 @@ int main(int argc, char **argv) {
   if (!strcmp(argv[1], "recovery_retry_stuck")) { retry_stuck = 1; expected = -ETIMEDOUT; }
   if (!strcmp(argv[1], "recovery_foreign_floor")) { physical_floor = 7777; expected = -ESTALE; }
   if (!strcmp(argv[1], "recovery_late_completion")) complete_on_oem = 1;
+  if (!strcmp(argv[1], "recovery_partition_busy")) oem_busy = DGX_EC_OEM_BUSY_RETRIES;
+  if (!strcmp(argv[1], "recovery_partition_stays_busy")) { oem_busy = 1000; expected = -EBUSY; }
   if (!strcmp(argv[1], "recovery_uncertain_floor")) {
    physical_floor = 6300; data.floor_uncertain = true; data.attempted_floor = 6300;
   }
@@ -282,6 +286,8 @@ int main(int argc, char **argv) {
   }
   assert(dgx_ec_get_cur_state(&cdev, &state) == expected);
   assert(write_count == 0 && !data.telemetry_valid && peer_gets == 1 && peer_puts == 1);
+  if (oem_busy_replies)
+   assert(oem_busy_replies == (int)DGX_EC_OEM_BUSY_RETRIES + (expected ? 1 : 0));
   if (expected) {
    assert(state == 999 && data.current_state == 3 && data.recovery_count == 0);
    assert(submit_count <= 1);
@@ -424,3 +430,100 @@ class KernelTransactionTests(unittest.TestCase):
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary), case], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+
+PEER_SHIM = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { uint8_t b[16]; } uuid_t;
+#define ERR_PTR(x) ((void *)(intptr_t)(x))
+#define IS_ERR(x) ((uintptr_t)(x) >= (uintptr_t)-4095)
+#define PTR_ERR(x) ((long)(intptr_t)(x))
+#define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
+#define to_ffa_dev(d) container_of(d, struct ffa_device, dev)
+static char log_text[256];
+#define dev_warn(dev, ...) ((void)snprintf(log_text, sizeof(log_text), __VA_ARGS__))
+struct module { int unused; };
+struct device_driver { const char *name; struct module *owner; };
+struct bus_type { struct device *devices[4]; };
+struct device { struct bus_type *bus; struct device_driver *driver; int registered, locked, refs; };
+struct ffa_device { uuid_t uuid; int transport; struct device dev; };
+struct dgx_ec_fan_control_data { struct ffa_device *ffa_dev; unsigned long long incident; };
+static const uuid_t dgx_ec_oem_uuid = {{ 0x88 }};
+static bool uuid_equal(const uuid_t *a, const uuid_t *b) { return !memcmp(a, b, sizeof(*a)); }
+static bool device_is_registered(struct device *d) { return d->registered; }
+static int device_trylock(struct device *d) { return d->locked ? 0 : (d->locked = 1); }
+static void device_unlock(struct device *d) { assert(d->locked); d->locked = 0; }
+static void put_device(struct device *d) { assert(d->refs > 0); d->refs--; }
+static struct device *bus_find_device(struct bus_type *bus, void *start, const void *arg,
+                                      int (*match)(struct device *, const void *)) {
+ assert(!start);
+ for (int i = 0; i < 4 && bus->devices[i]; i++)
+  if (match(bus->devices[i], arg)) { bus->devices[i]->refs++; return bus->devices[i]; }
+ return NULL;
+}
+static int dgx_ec_validate_transport(struct ffa_device *d, const uuid_t *uuid) {
+ assert(uuid == &dgx_ec_oem_uuid); return d->transport;
+}
+'''
+
+PEER_MAIN = r'''
+int main(void) {
+ struct module loadable = {0};
+ struct device_driver relay = {"nvidia-ffa-ec", NULL}, impostor = {"nvidia-ffa-ec", &loadable};
+ struct device_driver control = {"nvidia-ffa-control", NULL}, foreign = {"other-ec", &loadable};
+ struct bus_type bus = {{0}};
+ struct ffa_device packet = {.uuid = {{0x78}}, .dev = {.bus = &bus, .registered = 1}};
+ struct ffa_device oem = {.uuid = {{0x88}}, .dev = {.bus = &bus, .registered = 1}};
+ struct dgx_ec_fan_control_data data = {.ffa_dev = &packet, .incident = 7};
+ struct { struct device_driver *driver; int registered, locked, transport; long ret; const char *log; } cases[] = {
+  {NULL, 1, 0, 0, 0, ""},
+  {&relay, 1, 0, 0, 0, ""},
+  {&impostor, 1, 0, 0, -EBUSY, "incident=7 OEM service is owned by driver nvidia-ffa-ec\n"},
+  {&control, 1, 0, 0, -EBUSY, "incident=7 OEM service is owned by driver nvidia-ffa-control\n"},
+  {&foreign, 1, 0, 0, -EBUSY, "incident=7 OEM service is owned by driver other-ec\n"},
+  {&relay, 0, 0, 0, -EBUSY, ""},
+  {&relay, 1, 1, 0, -EBUSY, ""},
+  {&relay, 1, 0, -EPROTONOSUPPORT, -EPROTONOSUPPORT, ""},
+ };
+ bus.devices[0] = &packet.dev;
+ assert(PTR_ERR(dgx_ec_recovery_peer_get(&data)) == -ENODEV);
+ bus.devices[1] = &oem.dev;
+ for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+  oem.dev.driver = cases[i].driver; oem.dev.registered = cases[i].registered;
+  oem.dev.locked = cases[i].locked; oem.transport = cases[i].transport; log_text[0] = 0;
+  struct ffa_device *peer = dgx_ec_recovery_peer_get(&data);
+  if (cases[i].ret) {
+   assert(IS_ERR(peer) && PTR_ERR(peer) == cases[i].ret);
+  } else {
+   assert(peer == &oem && oem.dev.locked && oem.dev.refs == 1);
+   dgx_ec_recovery_peer_put(peer);
+  }
+  assert(oem.dev.refs == 0 && oem.dev.locked == cases[i].locked);
+  assert(oem.dev.driver == cases[i].driver && !strcmp(log_text, cases[i].log));
+ }
+ return 0;
+}
+'''
+
+
+class RecoveryPeerTests(unittest.TestCase):
+    def test_only_a_free_service_or_the_builtin_relay_is_borrowed(self):
+        defines = "\n".join(re.findall(r"^#define DGX_EC_OEM_.*$", SOURCE, re.M))
+        names = ("dgx_ec_match_oem", "dgx_ec_oem_shareable", "dgx_ec_recovery_peer_get",
+                 "dgx_ec_recovery_peer_put")
+        with tempfile.TemporaryDirectory(prefix="dgx-fan-c-tests-") as temp:
+            source, binary = Path(temp) / "peer.c", Path(temp) / "peer"
+            source.write_text(PEER_SHIM + defines + "\n" +
+                              "\n".join(c_function(name) for name in names) + PEER_MAIN)
+            built = subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
+                "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror",
+                str(source), "-o", str(binary)], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            result = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
