@@ -114,7 +114,7 @@ class UserlandFailureTests(unittest.TestCase):
         original = OSError(errno.ETIMEDOUT, "initial timeout")
 
         def read(device):
-            clock[0] += 1.1  # What the driver polls before it reports a hang.
+            clock[0] += 1.0  # About what the driver polls before it reports a hang.
             raise original
 
         def wait(delay):
@@ -131,8 +131,8 @@ class UserlandFailureTests(unittest.TestCase):
             with self.assertRaises(OSError) as raised:
                 CONTROL.run_daemon(Path("unused"), 2)
         self.assertIs(raised.exception, original)
-        self.assertEqual([call.args[0] for call in waits.call_args_list], [2] + [4] * 8)
-        self.assertEqual(reads.call_count, 10)
+        self.assertEqual([call.args[0] for call in waits.call_args_list], [2] + [4] * 20)
+        self.assertEqual(reads.call_count, 22)
         self.assertLess(clock[0] - 100.0, CONTROL.TRANSPORT_FAILURE_SECONDS + 6)
         self.assertTrue(any("initial timeout" in line for line in logs.output))
         self.assertTrue(any("cleanup busy" in line for line in logs.output))
@@ -144,8 +144,9 @@ class UserlandFailureTests(unittest.TestCase):
         cooldown = int(re.search(
             r"#define DGX_EC_RECOVERY_COOLDOWN_MS\s+(\d+)U", source
         ).group(1)) / 1000
-        self.assertGreater(CONTROL.TRANSPORT_FAILURE_SECONDS, cooldown)
-        for since_recovery in (0.0, 10.0, 29.9):
+        self.assertGreater(CONTROL.TRANSPORT_FAILURE_SECONDS, 3 * cooldown)
+        # Before zero: a second and a third pause follow before a read gets through.
+        for since_recovery in (-2 * cooldown, -cooldown, 0.0, 10.0, 29.9):
             with self.subTest(since_recovery=since_recovery):
                 stop = Event()
                 clock = [since_recovery]
@@ -185,13 +186,13 @@ class UserlandFailureTests(unittest.TestCase):
         def read(device):
             reads.append(clock[0])
             clock[0] += 1.1
-            if len(reads) in (7, 14):
+            if len(reads) in (15, 30):
                 return 0
             raise OSError(errno.ETIMEDOUT, "timeout")
 
         def wait(delay):
             clock[0] += delay
-            if len(reads) == 14:
+            if len(reads) == 30:
                 stop.set()
 
         with patch.object(CONTROL, "find_cooling_device"), \

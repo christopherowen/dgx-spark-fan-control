@@ -21,9 +21,9 @@ DOWN_HYSTERESIS_C = 4.0
 UP_STATES_PER_POLL = 2
 DOWN_STATES_PER_POLL = 1
 # The driver leaves 30 seconds between recoveries (DGX_EC_RECOVERY_COOLDOWN_MS), and
-# every request fails in between if the firmware hangs again. Keep trying for longer
-# than that, so that the next recovery gets its chance before the service gives up.
-TRANSPORT_FAILURE_SECONDS = 40.0
+# every request fails in between if the firmware hangs again. Keep trying through three
+# such pauses: a recovery can fail, or be followed by another hang before the next try.
+TRANSPORT_FAILURE_SECONDS = 100.0
 RETRY_INITIAL_SECONDS = 2.0
 RETRY_MAX_SECONDS = 4.0
 CONTROLLER_UNAVAILABLE_EXIT = 69

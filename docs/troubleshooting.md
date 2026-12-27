@@ -79,7 +79,7 @@ for that distinction, other failure paths, and the subsequent live recovery.
 
 Versions 0.1.1 and later log preflight timeouts separately from submission failures. The
 daemon retries transient transport errors after two seconds and then every four;
-when none has succeeded for 40 seconds it attempts automatic restoration and exits
+when none has succeeded for 100 seconds it attempts automatic restoration and exits
 69. Before 0.1.7 it gave up after three failures, in about ten seconds, and so
 could exit during the cooldown described below although the driver recovered
 afterwards.

@@ -145,8 +145,8 @@ requests state 12 immediately. Individual invalid sensors are skipped.
 Constants live in [`userspace/dgx_fan_control.py`](../userspace/dgx_fan_control.py).
 The daemon rereads the kernel state each sample, including after suspend/resume.
 After a transport failure it tries again after two seconds and then every four. If
-nothing has succeeded for 40 seconds, longer than the driver's 30-second pause
-between recoveries, it attempts automatic restoration and stops with exit status 69. Systemd leaves it failed for operator recovery instead
+nothing has succeeded for 100 seconds, three of the driver's 30-second pauses between
+recoveries, it attempts automatic restoration and stops with exit status 69. Systemd leaves it failed for operator recovery instead
 of restarting indefinitely. See [troubleshooting](troubleshooting.md).
 
 ## Choose a fan floor
