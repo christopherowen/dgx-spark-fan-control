@@ -66,6 +66,10 @@ enrolled local signing certificate when Secure Boot is enabled. DKMS is optional
 systemd provides boot loading and the optional performance service.
 
 This is an independent, experimental project, unaffiliated with NVIDIA.
+Version **0.1.6** is needed on NVIDIA kernels **`7.0.0-1022`** and later. Their
+built-in `nvidia-ffa-ec` driver holds the firmware service that recovery reads
+through, so earlier versions refuse every recovery there and lose fan control
+within hours, until a reboot. See [updating](docs/maintenance.md#from-015-or-earlier-on-kernel-700-1022-or-later).
 Version **0.1.5** loads on board P4242 under any system vendor and product name,
 so on another vendor's unit of that board (a GIGABYTE AI TOP ATOM, for example)
 as well as on a DGX Spark; such units have not been validated by this project.
