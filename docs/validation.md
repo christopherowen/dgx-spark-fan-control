@@ -1,5 +1,35 @@
 # Validation and provenance
 
+## Version 0.1.7 service through the recovery pause
+
+The last 0.1.6 test on **dgx1** stopped the performance service. The driver
+recovered a hang at 18:15:27, the firmware hung again 10 seconds later, and the
+service exited 69 at 18:15:50, seven seconds before the driver's next recovery
+succeeded. Version 0.1.7 changes how long the service keeps trying: 100 seconds
+instead of three attempts. The driver differs from 0.1.6 in its version only.
+
+On **2026-12-27** the new service ran on dgx1 with the 0.1.6 module, kernel
+`7.0.0-1027-nvidia-64k`, EC firmware **3.5.8**, no model being served, while two
+loops read the cooling state to provoke hangs.
+
+- **Limit of 100 seconds, released.** In four minutes and 62,000 reads at the pace
+  of the 0.1.6 test, the driver recovered all **6** hangs that it could act on.
+  Two more hangs came 7 and 15 seconds after a recovery. The service failed four
+  and three times in a row, recovered both times and was never restarted.
+- **Limit of 40 seconds, tried first and rejected.** Here the loops read without a
+  pause between reads, far faster, and a hang followed most recoveries within
+  seconds. The service came through three such pauses and gave up in the fourth
+  after 46 seconds: the driver had recovered in that time, but hung again before
+  the service's next try. All 10 recoveries succeeded.
+- **Host checks.** New tests cover a hang at several points inside the pause, up to
+  three pauses in a row, a persistent failure, and two separate streaks of
+  failures. The pause is read from the driver's own constant. The tests fail with
+  the limit of 0.1.6 and with 40 seconds.
+
+Not done: the released limit was not run under the faster loops, where a long
+enough chain of hangs could still stop the service. The service alone cannot meet
+that case the same way, because the read that recovers the driver is then its own.
+
 ## Version 0.1.6 recovery beside NVIDIA's built-in relay
 
 From `7.0.0-1022-nvidia` the kernel's built-in `nvidia-ffa-ec` driver binds the

@@ -78,8 +78,11 @@ has completed the request**. See the [firmware analysis](firmware-pending-analys
 for that distinction, other failure paths, and the subsequent live recovery.
 
 Versions 0.1.1 and later log preflight timeouts separately from submission failures. The
-daemon retries transient transport errors after two and four seconds; after
-three consecutive failures it attempts automatic restoration and exits 69.
+daemon retries transient transport errors after two seconds and then every four;
+when none has succeeded for 100 seconds it attempts automatic restoration and exits
+69. Before 0.1.7 it gave up after three failures, in about ten seconds, and so
+could exit during the cooldown described below although the driver recovered
+afterwards.
 Non-retryable errors, including an ownership mismatch, stop immediately. Both
 the initiating error and any restoration failure remain in the journal. A
 failed restoration means the current floor is **unverified**, not automatic.
@@ -90,8 +93,9 @@ one read-only resynchronization; successful recovery lets the current operation
 continue without a daemon restart. The kernel logs `recovered idle-mailbox
 pending` with the verified floor and count. It never repeats a timed-out setter.
 Recovery attempts are limited to one per 30 seconds across all sysfs and
-lifecycle callers. The daemon's retry/exit behavior above remains in effect
-when recovery fails; a cooldown is not an automatic promise to retry forever.
+lifecycle callers. A hang inside that time is recovered when it ends, and the
+daemon keeps trying until then. Its exit behavior above remains in effect when
+recovery fails; a cooldown is not an automatic promise to retry forever.
 
 A missing OEM service, one owned by a driver other than NVIDIA's built-in
 `nvidia-ffa-ec` (the log names the owner), busy/changing mailbox status, invalid

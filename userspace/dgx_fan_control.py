@@ -9,6 +9,7 @@ import logging
 import math
 import signal
 import sys
+import time
 from threading import Event
 from pathlib import Path
 
@@ -19,8 +20,12 @@ FILTER_ALPHA = 0.35
 DOWN_HYSTERESIS_C = 4.0
 UP_STATES_PER_POLL = 2
 DOWN_STATES_PER_POLL = 1
-TRANSPORT_FAILURE_LIMIT = 3
+# The driver leaves 30 seconds between recoveries (DGX_EC_RECOVERY_COOLDOWN_MS), and
+# every request fails in between if the firmware hangs again. Keep trying through three
+# such pauses: a recovery can fail, or be followed by another hang before the next try.
+TRANSPORT_FAILURE_SECONDS = 100.0
 RETRY_INITIAL_SECONDS = 2.0
+RETRY_MAX_SECONDS = 4.0
 CONTROLLER_UNAVAILABLE_EXIT = 69
 RETRYABLE_ERRNOS = frozenset((
     errno.EBUSY, errno.EAGAIN, errno.EINTR, errno.EIO,
@@ -121,6 +126,7 @@ def run_daemon(thermal_root: Path, poll_seconds: float) -> int:
     filtered_temperature_c: float | None = None
     stop_requested = Event()
     failures = 0
+    first_failure = 0.0
     primary_failure = False
 
     def request_stop(signum: int, frame: object) -> None:
@@ -166,19 +172,27 @@ def run_daemon(thermal_root: Path, poll_seconds: float) -> int:
                     LOG.info("fan communication recovered after %d failed attempts", failures)
                 failures = 0
             except OSError as exc:
+                now = time.monotonic()
+                if not failures:
+                    first_failure = now
                 failures += 1
+                failing_seconds = now - first_failure
                 filtered_temperature_c = None
-                if exc.errno not in RETRYABLE_ERRNOS or failures >= TRANSPORT_FAILURE_LIMIT:
+                if (
+                    exc.errno not in RETRYABLE_ERRNOS
+                    or failing_seconds >= TRANSPORT_FAILURE_SECONDS
+                ):
                     LOG.error(
-                        "fan control unavailable after %d failed attempt(s): %s; "
+                        "fan control unavailable after %d failed attempt(s) in %.0fs: %s; "
                         "stopping for operator recovery, current floor is unverified",
-                        failures, exc,
+                        failures, failing_seconds, exc,
                     )
                     raise
-                delay = RETRY_INITIAL_SECONDS * 2 ** (failures - 1)
+                delay = min(RETRY_INITIAL_SECONDS * failures, RETRY_MAX_SECONDS)
                 LOG.warning(
-                    "fan communication failed (%d/%d): %s; retrying in %.1fs",
-                    failures, TRANSPORT_FAILURE_LIMIT, exc, delay,
+                    "fan communication failed (attempt %d, for %.0fs of at most %.0fs): %s; "
+                    "retrying in %.1fs",
+                    failures, failing_seconds, TRANSPORT_FAILURE_SECONDS, exc, delay,
                 )
                 stop_requested.wait(delay)
                 continue
